@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holiday Party Medley</title>
+<style>
+  :root { --bg:#0f1a14; --panel:#16251c; --ink:#f3efe6; --muted:#a9b5ac; --accent:#d8433b; --gold:#e9c46a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width:1100px; margin:0 auto; padding:24px 16px 40px; }
+  h1 { font-size:clamp(26px,4vw,40px); line-height:1.1; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:16/9; }
+  .stage > div, .stage iframe { position:absolute; inset:0; width:100%; height:100%; }
+  .stage > .hud { inset:auto; width:auto; height:auto; }
+  .hud { position:absolute; right:12px; bottom:12px; background:rgba(0,0,0,.65); padding:6px 12px; border-radius:8px;
+         font-variant-numeric:tabular-nums; font-size:15px; pointer-events:none; display:none; }
+  .stage:fullscreen .hud, .stage.on .hud { display:block; }
+  .controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin-top:16px; background:var(--panel);
+              padding:16px; border-radius:12px; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:14px; color:var(--muted); }
+  input { font:16px system-ui, sans-serif; padding:10px 12px; border-radius:8px; border:1px solid #33463a;
+          background:#0c150f; color:var(--ink); min-height:44px; }
+  input.id { width:min(320px, 100%); }
+  input.num { width:110px; }
+  button { font:600 16px system-ui, sans-serif; min-height:44px; padding:0 18px; border-radius:8px; border:0;
+           background:#2b3d31; color:var(--ink); cursor:pointer; }
+  button.go { background:var(--accent); }
+  button:focus-visible, input:focus-visible { outline:3px solid var(--gold); outline-offset:2px; }
+  button:disabled { opacity:.45; cursor:default; }
+  .status { margin-top:14px; color:var(--muted); min-height:1.5em; }
+  .status b { color:var(--ink); }
+  .help { margin-top:24px; color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Holiday Party Medley</h1>
+  <p class="sub">Plays each video in the playlist for a set time, then moves on to the next one.</p>
+
+  <div class="stage" id="stage">
+    <div id="player"></div>
+    <div class="hud" id="hud"></div>
+  </div>
+
+  <div class="controls">
+    <label>Playlist ID or link
+      <input class="id" id="pl" value="PLQ1W_Vhh32u8">
+    </label>
+    <label>Minutes per video
+      <input class="num" id="mins" type="number" min="1" step="1" value="30">
+    </label>
+    <label>Start each at minute
+      <input class="num" id="offset" type="number" min="0" step="1" value="0">
+    </label>
+    <button class="go" id="start">Start medley</button>
+    <button id="skip" disabled>Skip to next</button>
+    <button id="fs" disabled>Full screen</button>
+  </div>
+  <div class="status" id="status">Press <b>Start medley</b> to begin.</div>
+
+  <p class="help">If a video won't play here, its owner has probably turned off playback on other sites, or it's a paid
+    YouTube movie. The medley skips it automatically.</p>
+</div>
+
+<script>
+{
+  const $ = id => document.getElementById(id);
+  let player = null, apiReady = false, pending = false;
+  let lastIndex = -1, segStart = 0, tick = null, done = false;
+
+  const fmt = s => {
+    s = Math.max(0, Math.round(s));
+    const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
+  };
+  const listId = () => {
+    const v = $('pl').value.trim();
+    const m = v.match(/[?&]list=([\w-]+)/);
+    return m ? m[1] : v;
+  };
+  const mins = () => Math.max(1, Number($('mins').value) || 30) * 60;
+  const offset = () => Math.max(0, Number($('offset').value) || 0) * 60;
+  const setStatus = html => { $('status').innerHTML = html; };
+
+  // Load YouTube's player script
+  window.onYouTubeIframeAPIReady = () => { apiReady = true; if (pending) build(); };
+  const tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+
+  function build() {
+    pending = false;
+    done = false;
+    clearInterval(tick);
+    if (player) { player.destroy(); player = null; }
+    // destroy() removes the player's element, so put a fresh one back before the HUD
+    const old = $('player');
+    if (old) old.remove();
+    const el = document.createElement('div');
+    el.id = 'player';
+    $('stage').insertBefore(el, $('hud'));
+    lastIndex = -1;
+    const vars = { listType: 'playlist', list: listId(), autoplay: 1, playsinline: 1, rel: 0 };
+    if (location.protocol.startsWith('http')) vars.origin = location.origin;
+    player = new YT.Player('player', {
+      playerVars: vars,
+      events: { onReady, onStateChange, onError }
+    });
+    setStatus('Loading playlist…');
+  }
+
+  function onReady() {
+    player.playVideo();
+    $('skip').disabled = false;
+    $('fs').disabled = false;
+    $('stage').classList.add('on');
+    clearInterval(tick);
+    tick = setInterval(check, 1000);
+  }
+
+  function onStateChange(e) {
+    if (e.data === YT.PlayerState.ENDED) {
+      // A video shorter than the time limit ran out on its own; the last one ends the medley
+      const list = player.getPlaylist() || [];
+      if (player.getPlaylistIndex() >= list.length - 1) finish();
+      return;
+    }
+    if (e.data !== YT.PlayerState.PLAYING) return;
+    const i = player.getPlaylistIndex();
+    if (i !== lastIndex) {
+      lastIndex = i;
+      const off = offset();
+      if (off > 0 && player.getCurrentTime() < off - 2) player.seekTo(off, true);
+      segStart = off;
+    }
+  }
+
+  function onError() {
+    setStatus('A video couldn’t play here, so it was skipped.');
+    setTimeout(next, 1500);
+  }
+
+  function finish() {
+    if (done) return;
+    done = true;
+    player.stopVideo();
+    clearInterval(tick);
+    setStatus('<b>Medley finished.</b> Press Start medley to play it again.');
+    $('hud').textContent = 'Finished';
+  }
+
+  function next() {
+    if (!player || done) return;
+    const list = player.getPlaylist() || [];
+    const i = player.getPlaylistIndex();
+    if (i < list.length - 1) player.nextVideo();
+    else finish();
+  }
+
+  function check() {
+    if (!player || !player.getPlayerState || done) return;
+    const list = player.getPlaylist() || [];
+    const i = player.getPlaylistIndex();
+    if (i < 0 || !list.length) return;
+    const watched = player.getCurrentTime() - segStart;
+    const dur = player.getDuration();
+    const segLen = Math.min(mins(), dur ? dur - segStart : mins());
+    const left = segLen - watched;
+    let title = '';
+    try { title = player.getVideoData().title || ''; } catch (e) {}
+    const safe = title.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    setStatus('Video <b>' + (i + 1) + ' of ' + list.length + '</b>' + (safe ? ' — ' + safe : '') +
+              ' · next in <b>' + fmt(left) + '</b>');
+    $('hud').textContent = (i + 1) + '/' + list.length + ' · next in ' + fmt(left);
+    if (player.getPlayerState() === YT.PlayerState.PLAYING && watched >= mins()) next();
+  }
+
+  $('start').addEventListener('click', () => { if (apiReady) build(); else { pending = true; setStatus('Loading YouTube player…'); } });
+  $('skip').addEventListener('click', () => player && next());
+  $('fs').addEventListener('click', () => {
+    const s = $('stage');
+    (s.requestFullscreen || s.webkitRequestFullscreen || (() => {})).call(s);
+  });
+}
+</script>
+</body>
+</html>
